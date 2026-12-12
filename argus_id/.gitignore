@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+argus.sqlite
+media/*
+!media/.gitkeep
+.env
+.env.*

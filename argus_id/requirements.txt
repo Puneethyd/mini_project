@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+streamlit
+requests
+opencv-python-headless
+numpy
+python-multipart
