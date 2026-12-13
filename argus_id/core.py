@@ -1,4 +1,4 @@
-
+import shutil
 import sqlite3
 import json
 import hashlib
@@ -11,7 +11,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent
 MEDIA = ROOT / "media"
 MEDIA.mkdir(exist_ok=True)
-
+ORIGINALS = ROOT / "originals"
+ORIGINALS.mkdir(exist_ok=True)
+SAMPLE_FPS = 4
+HAMMING_THRESHOLD = 18
+MIN_MATCHES = 12
+MIN_SIMILARITY = 0.80
+FINGERPRINT_VERSION = 3
 
 def db():
 
@@ -43,8 +49,28 @@ def db():
         );
     """)
 
-    return c
+    columns = {
+        row["name"]
+        for row in c.execute(
+            "PRAGMA table_info(originals)"
+        )
+    }
 
+    if "file_path" not in columns:
+        c.execute("""
+            ALTER TABLE originals
+            ADD COLUMN file_path TEXT
+        """)
+
+    if "fp_version" not in columns:
+        c.execute("""
+            ALTER TABLE originals
+            ADD COLUMN fp_version INTEGER DEFAULT 1
+        """)
+
+    c.commit()
+
+    return c
 
 def fingerprint(path):
 
@@ -58,12 +84,16 @@ def fingerprint(path):
         if not cap.isOpened() or fps <= 0:
             raise ValueError("Unreadable video")
 
-        step = max(1, round(fps))
-        i = 0
+        if fps < SAMPLE_FPS:
+            raise ValueError("Video frame rate is too low")
 
-        while i < step * 14400 and cap.grab():
+        frame_index = 0
+        sample_index = 0
+        next_frame = 0
 
-            if i % step == 0:
+        while cap.grab():
+
+            if frame_index >= next_frame:
 
                 ok, frame = cap.retrieve()
 
@@ -93,18 +123,23 @@ def fingerprint(path):
                     )
                 )
 
-            i += 1
+                sample_index += 1
+
+                next_frame = round(
+                    sample_index * fps / SAMPLE_FPS
+                )
+
+            frame_index += 1
 
     finally:
         cap.release()
 
-    if len(out) < 3:
+    if len(out) < MIN_MATCHES:
         raise ValueError(
-            "Need at least three sampled frames"
+            "Video has insufficient sampled frames"
         )
 
     return out
-
 
 def sha(path):
 
@@ -123,23 +158,32 @@ def sha(path):
 
 def compare(a, b):
 
-    a, b = a[:600], b[:600]
-
     best = (0, 0, 0, 0)
 
-    for offset in range(-len(b) + 3, len(a) - 2):
+    for offset in range(
+        -len(b) + MIN_MATCHES,
+        len(a) - MIN_MATCHES + 1
+    ):
 
         start = max(0, offset)
         end = min(len(a), len(b) + offset)
 
-        hits = [
-            i for i in range(start, end)
-            if (a[i] ^ b[i - offset]).bit_count() <= 8
-        ]
+        overlap = end - start
 
-        if len(hits) > best[0]:
+        if overlap < MIN_MATCHES:
+            continue
+
+        hits = sum(
+            1 for i in range(start, end)
+            if (
+                a[i] ^ b[i - offset]
+            ).bit_count() <= HAMMING_THRESHOLD
+        )
+
+        if hits > best[0]:
+
             best = (
-                len(hits),
+                hits,
                 start,
                 end,
                 offset
@@ -149,15 +193,21 @@ def compare(a, b):
 
     return {
         "score": n / max(1, end - start),
-        "coverage": n / len(a),
+        "coverage": n / max(1, len(a)),
+        "candidate_coverage": n / max(1, len(b)),
         "matched_samples": n,
-        "offset_seconds_approx": offset
+        "overlap_samples": end - start,
+        "offset_seconds_approx": offset / SAMPLE_FPS,
+        "matched_duration_approx": n / SAMPLE_FPS
     }
-
 
 def register(path, title):
 
     digest = sha(path)
+
+    destination = ORIGINALS / f"{digest}.mp4"
+
+    fp = fingerprint(path)
 
     with db() as c:
 
@@ -168,17 +218,52 @@ def register(path, title):
             (digest,)
         ).fetchone()
 
-        if existing:
-            return existing["id"]
+        if not destination.exists():
 
-        fp = fingerprint(path)
+            shutil.copy2(path, destination)
+
+        relative_path = str(
+            destination.relative_to(ROOT)
+        )
+
+        if existing:
+
+            c.execute(
+                """
+                UPDATE originals
+                SET fp = ?,
+                    file_path = ?,
+                    fp_version = ?
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(fp),
+                    relative_path,
+                    FINGERPRINT_VERSION,
+                    existing["id"]
+                )
+            )
+
+            return existing["id"]
 
         return c.execute(
             """
-            INSERT INTO originals(title, sha, fp)
-            VALUES (?, ?, ?)
+            INSERT INTO originals(
+                title,
+                sha,
+                fp,
+                file_path,
+                fp_version
+            )
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (title, digest, json.dumps(fp))
+            (
+                title,
+                digest,
+                json.dumps(fp),
+                relative_path,
+                FINGERPRINT_VERSION
+            )
         ).lastrowid
 
 
@@ -210,11 +295,15 @@ def scan():
     with db() as c:
 
         originals = c.execute(
-            "SELECT * FROM originals"
+            "SELECT * FROM originals WHERE fp_version = ?",
+            (FINGERPRINT_VERSION,)
         ).fetchall()
 
         errors = []
         count = 0
+        detected = 0
+        new_cases = 0
+        updated_cases = 0
 
         for p in sorted(MEDIA.iterdir()):
 
@@ -231,9 +320,9 @@ def scan():
 
             try:
 
-                fp = fingerprint(p)
                 digest = sha(p)
                 metadata = get_metadata(p)
+                fp = fingerprint(p)
 
             except Exception as e:
 
@@ -244,51 +333,113 @@ def scan():
 
             for o in originals:
 
-                r = compare(
-                    json.loads(o["fp"]),
-                    fp
-                )
+                original_fp = json.loads(o["fp"])
+
+                if digest == o["sha"]:
+
+                    method = "Exact SHA-256 match"
+
+                    r = {
+                        "score": 1.0,
+                        "coverage": 1.0,
+                        "candidate_coverage": 1.0,
+                        "matched_samples": len(fp),
+                        "overlap_samples": len(fp),
+                        "offset_seconds_approx": 0,
+                        "matched_duration_approx":
+                            len(fp) / SAMPLE_FPS
+                    }
+
+                else:
+
+                    method = "Temporal perceptual hashing"
+
+                    r = compare(original_fp, fp)
 
                 if (
-                    r["score"] >= 0.8
-                    and r["matched_samples"] >= 3
+                    r["score"] >= MIN_SIMILARITY
+                    and r["matched_samples"] >= MIN_MATCHES
                 ):
+
+                    detected += 1
 
                     evidence = json.dumps({
                         **r,
                         "sha256": digest,
                         "original_sha256": o["sha"],
-                        "method": "visual pHash baseline",
+                        "method": method,
+                        "fingerprint_version":
+                            FINGERPRINT_VERSION,
+                        "sampling_fps": SAMPLE_FPS,
+                        "hamming_threshold":
+                            HAMMING_THRESHOLD,
                         "original_title": o["title"],
                         "candidate_filename": p.name,
-                        "source_metadata": metadata
+                        "source_metadata": metadata,
+                        "last_scanned": time.time()
                     })
 
-                    c.execute(
+                    existing = c.execute(
                         """
-                        INSERT OR IGNORE INTO cases(
-                            original_id,
-                            source,
-                            score,
-                            coverage,
-                            status,
-                            created,
-                            evidence
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        SELECT id FROM cases
+                        WHERE original_id = ?
+                        AND source = ?
                         """,
-                        (
-                            o["id"],
-                            p.name,
-                            r["score"],
-                            r["coverage"],
-                            "review pending",
-                            time.time(),
-                            evidence
+                        (o["id"], p.name)
+                    ).fetchone()
+
+                    if existing:
+
+                        c.execute(
+                            """
+                            UPDATE cases
+                            SET score = ?,
+                                coverage = ?,
+                                evidence = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                r["score"],
+                                r["coverage"],
+                                evidence,
+                                existing["id"]
+                            )
                         )
-                    )
+
+                        updated_cases += 1
+
+                    else:
+
+                        c.execute(
+                            """
+                            INSERT INTO cases(
+                                original_id,
+                                source,
+                                score,
+                                coverage,
+                                status,
+                                created,
+                                evidence
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                o["id"],
+                                p.name,
+                                r["score"],
+                                r["coverage"],
+                                "review pending",
+                                time.time(),
+                                evidence
+                            )
+                        )
+
+                        new_cases += 1
 
         return {
             "processed": count,
+            "detected": detected,
+            "new_cases": new_cases,
+            "updated_cases": updated_cases,
             "errors": errors
         }
