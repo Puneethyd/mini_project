@@ -3,11 +3,24 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from pathlib import Path
 from urllib.parse import urlparse
 from threading import Lock
+from monitoring_state import (
+    get_history,
+    get_monitoring_summary
+)
+
+from filelock import FileLock, Timeout
 
 import tempfile
 import json
 
 from core import db, register, scan
+
+from monitoring_state import (
+    get_history,
+    get_monitoring_summary
+)
+
+from filelock import FileLock, Timeout
 
 from source_identity import (
     normalize_url,
@@ -471,4 +484,85 @@ def add_source(
         "status": "source added",
         "name": name,
         "url": url
+    }
+
+@app.get("/monitoring/history")
+def monitoring_history(limit: int = 50):
+
+    if not 1 <= limit <= 500:
+        raise HTTPException(
+            400,
+            "Limit must be between 1 and 500"
+        )
+
+    return get_history(limit)
+
+
+@app.get("/monitoring/activity")
+def monitoring_activity():
+
+    summary = get_monitoring_summary()
+
+    total_runs = sum(
+        item["total_runs"]
+        for item in summary
+    )
+
+    successful_runs = sum(
+        item["successful_runs"]
+        for item in summary
+    )
+
+    failed_runs = sum(
+        item["failed_runs"]
+        for item in summary
+    )
+
+    partial_runs = sum(
+        item["partial_runs"]
+        for item in summary
+    )
+
+    interrupted_runs = sum(
+        item["interrupted_runs"]
+        for item in summary
+    )
+
+    completed_runs = (
+        successful_runs
+        + failed_runs
+        + partial_runs
+        + interrupted_runs
+    )
+
+    success_rate = (
+        successful_runs / completed_runs * 100
+        if completed_runs
+        else 0
+    )
+
+    lock = FileLock(
+        str(ROOT / "scheduler.lock")
+    )
+
+    try:
+
+        with lock.acquire(timeout=0):
+            scheduler_running = False
+
+    except Timeout:
+
+        scheduler_running = True
+
+    return {
+        "scheduler_running": scheduler_running,
+        "total_runs": total_runs,
+        "successful_runs": successful_runs,
+        "failed_runs": failed_runs,
+        "partial_runs": partial_runs,
+        "interrupted_runs": interrupted_runs,
+        "running_jobs": total_runs - completed_runs,
+        "success_rate": round(success_rate, 2),
+        "jobs": summary,
+        "configuration": get_monitoring_sources()
     }

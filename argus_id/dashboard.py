@@ -27,13 +27,14 @@ st.sidebar.caption("Intelligent Video Monitoring")
 
 page = st.sidebar.radio(
     "Navigation",
-    [
-        "Overview",
-        "Register Video",
-        "Search Discovery",
-        "Monitoring Sources",
-        "Detection Cases"
-    ]
+        [
+            "Overview",
+            "Register Video",
+            "Search Discovery",
+            "Monitoring Sources",
+            "Monitoring Activity",
+            "Detection Cases"
+        ]
 )
 
 if st.sidebar.button("Refresh Dashboard"):
@@ -744,6 +745,284 @@ try:
             "Automatic monitoring requires scheduler.py "
             "to be running separately."
         )
+
+
+    elif page == "Monitoring Activity":
+
+        st.title("Monitoring Activity")
+
+        st.caption(
+            "Automatic monitoring statistics "
+            "and execution history"
+        )
+
+        activity = get_data("/monitoring/activity")
+
+        config = activity["configuration"]
+
+        settings = config.get("scheduler", {})
+
+        if activity["scheduler_running"]:
+
+            st.success(
+                "Monitoring scheduler is active"
+            )
+
+        else:
+
+            st.warning(
+                "Monitoring scheduler is stopped"
+            )
+
+        c1, c2, c3, c4 = st.columns(4)
+
+        c1.metric(
+            "Total Executions",
+            activity["total_runs"]
+        )
+
+        c2.metric(
+            "Successful Executions",
+            activity["successful_runs"]
+        )
+
+        c3.metric(
+            "Success Rate",
+            f"{activity['success_rate']:.1f}%"
+        )
+
+        c4.metric(
+            "Failed Executions",
+            activity["failed_runs"]
+        )
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric(
+            "Running Jobs",
+            activity["running_jobs"]
+        )
+
+        c2.metric(
+            "Partial Executions",
+            activity["partial_runs"]
+        )
+
+        c3.metric(
+            "Interrupted Executions",
+            activity["interrupted_runs"]
+        )
+
+        st.divider()
+
+        st.subheader("Monitoring Configuration")
+
+        c1, c2 = st.columns(2)
+
+        with c1:
+
+            st.metric(
+                "Crawler Interval",
+                f"{config['scan_interval_minutes']} min"
+            )
+
+            st.write(
+                "Configured:",
+                "Enabled"
+                if settings.get("crawler_enabled", True)
+                else "Disabled"
+            )
+
+        with c2:
+
+            st.metric(
+                "Search Interval",
+                f"{config.get('search_interval_minutes', 60)} min"
+            )
+
+            st.write(
+                "Configured:",
+                "Enabled"
+                if settings.get("search_enabled", True)
+                else "Disabled"
+            )
+
+        st.caption(
+            "Configured jobs may be disabled by "
+            "scheduler command-line options."
+        )
+
+        st.subheader("Job Performance")
+
+        jobs = activity["jobs"]
+
+        if jobs:
+
+            job_df = pd.DataFrame(jobs)
+
+            job_df["average_duration"] = (
+                job_df["average_duration"].round(3)
+            )
+
+            st.dataframe(
+                job_df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        else:
+
+            st.info("No monitoring executions recorded")
+
+        st.divider()
+
+        st.subheader("Execution History")
+
+        c1, c2 = st.columns(2)
+
+        with c1:
+
+            job_filter = st.selectbox(
+                "Job type",
+                [
+                    "All",
+                    "web_crawler",
+                    "hybrid_search"
+                ]
+            )
+
+        with c2:
+
+            status_filter = st.selectbox(
+                "Execution status",
+                [
+                    "All",
+                    "success",
+                    "partial",
+                    "failed",
+                    "running",
+                    "interrupted"
+                ]
+            )
+
+        limit = st.slider(
+            "Recent records",
+            min_value=10,
+            max_value=200,
+            value=50,
+            step=10
+        )
+
+        history = get_data(
+            f"/monitoring/history?limit={limit}"
+        )
+
+        if history:
+
+            df = pd.DataFrame(history)
+
+            for column in [
+                "started_at",
+                "finished_at"
+            ]:
+
+                df[column] = pd.to_datetime(
+                    df[column],
+                    utc=True,
+                    errors="coerce"
+                ).dt.tz_convert(
+                    "Asia/Kolkata"
+                ).dt.strftime(
+                    "%d-%m-%Y %H:%M:%S"
+                )
+
+            if job_filter != "All":
+
+                df = df[
+                    df["job_name"] == job_filter
+                ]
+
+            if status_filter != "All":
+
+                df = df[
+                    df["status"] == status_filter
+                ]
+
+            st.dataframe(
+                df[
+                    [
+                        "id",
+                        "job_name",
+                        "started_at",
+                        "finished_at",
+                        "duration_seconds",
+                        "status"
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.caption(
+                "Execution timestamps are displayed in IST."
+            )
+
+            chart_df = df[
+                df["duration_seconds"].notna()
+            ].sort_values("id")
+
+            if not chart_df.empty:
+
+                st.subheader(
+                    "Execution Duration Trend"
+                )
+
+                st.line_chart(
+                    chart_df.set_index("id")[
+                        "duration_seconds"
+                    ]
+                )
+
+            st.subheader("Detailed Execution Logs")
+
+            for record in df.to_dict("records"):
+
+                with st.expander(
+                    f"Run #{record['id']} — "
+                    f"{record['job_name']} — "
+                    f"{record['status']}"
+                ):
+
+                    st.write(
+                        "Started:",
+                        record["started_at"]
+                    )
+
+                    st.write(
+                        "Duration:",
+                        record["duration_seconds"],
+                        "seconds"
+                    )
+
+                    st.json(
+                        record.get("details") or {}
+                    )
+
+            st.download_button(
+                "Export Execution History",
+                df.to_csv(index=False),
+                file_name="monitoring_history.csv",
+                mime="text/csv"
+            )
+
+        else:
+
+            st.info("No execution history available")
+
+        if st.button("Refresh Monitoring Activity"):
+
+            st.rerun()
+
 
 
     elif page == "Detection Cases":
