@@ -872,92 +872,329 @@ try:
             st.info("No candidates available")
 
 
+        st.divider()
 
-    elif page == "Monitoring Sources":
+        st.header("Fingerprint Verification Results")
 
-        st.title("Monitoring Sources")
+        st.info(
+            "These are the latest recorded fingerprint "
+            "comparisons from monitoring history. "
+            "A content match does not establish "
+            "copyright infringement."
+        )
 
-        config = get_data("/monitoring/sources")
+        verification_summary = get_data(
+            "/verification/summary"
+        )
 
-        c1, c2 = st.columns(2)
+        c1, c2, c3, c4 = st.columns(4)
 
         c1.metric(
-            "Crawler Interval",
-            str(config["scan_interval_minutes"])
-            + " min"
+            "Verified Comparisons",
+            verification_summary["total_verified"]
         )
 
         c2.metric(
-            "Search Interval",
-            str(config.get("search_interval_minutes", 60))
-            + " min"
+            "Fingerprint Matches",
+            verification_summary["fingerprint_matches"]
         )
 
-        st.subheader("Configured Sources")
-
-        st.dataframe(
-            config["sources"],
-            use_container_width=True
+        c3.metric(
+            "Non-Matches",
+            verification_summary["non_matches"]
         )
 
-        st.subheader("Add Authorized Source")
-
-        source_name = st.text_input(
-            "Source name"
+        c4.metric(
+            "Verification Errors",
+            verification_summary["verification_errors"]
         )
 
-        source_url = st.text_input(
-            "Website URL",
-            placeholder="http://127.0.0.1:9000"
+        verification_results = get_data(
+            "/verification/results"
         )
 
-        authorized = st.checkbox(
-            "I have permission to monitor this source"
-        )
+        if not verification_results:
 
-        if st.button("Add Monitoring Source"):
+            st.info(
+                "No recorded verification results available."
+            )
 
-            if not source_name or not source_url:
-                st.warning("Enter source name and URL")
+        else:
 
-            elif not authorized:
-                st.warning("Authorization is required")
+            verification_df = pd.DataFrame(
+                verification_results
+            )
 
-            else:
-                response = requests.post(
-                    BASE + "/monitoring/sources",
-                    params={
-                        "name": source_name,
-                        "url": source_url,
-                        "authorized": authorized
-                    },
-                    timeout=15
+            st.subheader("Verification Outcomes")
+
+            outcome_counts = (
+                verification_df["status"].value_counts()
+            )
+
+            st.bar_chart(outcome_counts)
+
+            c1, c2 = st.columns(2)
+
+            with c1:
+
+                original_filter = st.selectbox(
+                    "Registered original",
+                    ["All"] + sorted(
+                        verification_df[
+                            "original_title"
+                        ].dropna().unique().tolist()
+                    ),
+                    key="verification_original_filter"
                 )
 
-                if response.ok:
-                    st.success(response.json()["status"])
+            with c2:
+
+                status_filter = st.selectbox(
+                    "Verification outcome",
+                    [
+                        "All",
+                        "Fingerprint match",
+                        "No fingerprint match",
+                        "Verification error"
+                    ],
+                    key="verification_status_filter"
+                )
+
+            filtered = verification_df.copy()
+
+            if original_filter != "All":
+
+                filtered = filtered[
+                    filtered["original_title"]
+                    == original_filter
+                ]
+
+            if status_filter != "All":
+
+                filtered = filtered[
+                    filtered["status"]
+                    == status_filter
+                ]
+
+            display_df = filtered.copy()
+
+            for column in [
+                "score",
+                "coverage",
+                "candidate_coverage"
+            ]:
+
+                display_df[column] = (
+                    display_df[column] * 100
+                ).round(2)
+
+            st.dataframe(
+                display_df[
+                    [
+                        "original_title",
+                        "video_url",
+                        "status",
+                        "score",
+                        "coverage",
+                        "candidate_coverage",
+                        "matched_duration",
+                        "method",
+                        "case_id",
+                        "run_id"
+                    ]
+                ],
+                column_config={
+                    "original_title": "Original Video",
+                    "video_url": st.column_config.LinkColumn(
+                        "Verified Video URL"
+                    ),
+                    "status": "Verification Status",
+                    "score": st.column_config.ProgressColumn(
+                        "Similarity",
+                        min_value=0,
+                        max_value=100,
+                        format="%.2f%%"
+                    ),
+                    "coverage": st.column_config.ProgressColumn(
+                        "Original Coverage",
+                        min_value=0,
+                        max_value=100,
+                        format="%.2f%%"
+                    ),
+                    "candidate_coverage":
+                        st.column_config.ProgressColumn(
+                            "Candidate Coverage",
+                            min_value=0,
+                            max_value=100,
+                            format="%.2f%%"
+                        ),
+                    "matched_duration":
+                        st.column_config.NumberColumn(
+                            "Matched Duration (s)",
+                            format="%.2f"
+                        ),
+                    "method": "Detection Method",
+                    "case_id": "Case ID",
+                    "run_id": "Monitoring Run"
+                },
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Detailed Verification Evidence")
+
+            for _, item in filtered.iterrows():
+
+                video_name = item["video_url"].split("/")[-1]
+
+                with st.expander(
+                    f"{video_name} | {item['status']}"
+                ):
+
+                    c1, c2, c3 = st.columns(3)
+
+                    c1.metric(
+                        "Similarity",
+                        f"{item['score'] * 100:.2f}%"
+                    )
+
+                    c2.metric(
+                        "Original Coverage",
+                        f"{item['coverage'] * 100:.2f}%"
+                    )
+
+                    c3.metric(
+                        "Matched Duration",
+                        f"{item['matched_duration']:.2f} s"
+                    )
+
+                    st.write(
+                        "**Original video:**",
+                        item["original_title"]
+                    )
+
+                    st.write(
+                        "**Video URL:**",
+                        item["video_url"]
+                    )
+
+                    st.write(
+                        "**Detection method:**",
+                        item["method"]
+                    )
+
+                    st.write(
+                        "**Monitoring run:**",
+                        item["run_id"]
+                    )
+
+                    st.write(
+                        "**Verified at (UTC):**",
+                        item["verified_at"]
+                    )
+
+                    st.write("**Discovery URLs:**")
+
+                    for url in item["candidate_urls"]:
+
+                        st.write(url)
+
+                    st.json(item["evidence"])
+
+            st.download_button(
+                "Download Verification Report",
+                data=display_df.to_csv(index=False),
+                file_name="verification_results.csv",
+                mime="text/csv",
+                key="download_verification_report"
+            )
+
+
+    elif page == "Monitoring Sources":
+
+            st.title("Monitoring Sources")
+
+            config = get_data("/monitoring/sources")
+
+            c1, c2 = st.columns(2)
+
+            c1.metric(
+                "Crawler Interval",
+                str(config["scan_interval_minutes"])
+                + " min"
+            )
+
+            c2.metric(
+                "Search Interval",
+                str(config.get("search_interval_minutes", 60))
+                + " min"
+            )
+
+            st.subheader("Configured Sources")
+
+            st.dataframe(
+                config["sources"],
+                use_container_width=True
+            )
+
+            st.subheader("Add Authorized Source")
+
+            source_name = st.text_input(
+                "Source name"
+            )
+
+            source_url = st.text_input(
+                "Website URL",
+                placeholder="http://127.0.0.1:9000"
+            )
+
+            authorized = st.checkbox(
+                "I have permission to monitor this source"
+            )
+
+            if st.button("Add Monitoring Source"):
+
+                if not source_name or not source_url:
+                    st.warning("Enter source name and URL")
+
+                elif not authorized:
+                    st.warning("Authorization is required")
+
                 else:
-                    st.error(response.json().get("detail"))
+                    response = requests.post(
+                        BASE + "/monitoring/sources",
+                        params={
+                            "name": source_name,
+                            "url": source_url,
+                            "authorized": authorized
+                        },
+                        timeout=15
+                    )
+
+                    if response.ok:
+                        st.success(response.json()["status"])
+                    else:
+                        st.error(response.json().get("detail"))
 
 
-        st.subheader("Manual Local Scan")
+            st.subheader("Manual Local Scan")
 
-        if st.button("Scan Local Videos"):
+            if st.button("Scan Local Videos"):
 
-            with st.spinner("Scanning candidate videos..."):
+                with st.spinner("Scanning candidate videos..."):
 
-                response = requests.post(
-                    BASE + "/scan",
-                    timeout=600
-                )
+                    response = requests.post(
+                        BASE + "/scan",
+                        timeout=600
+                    )
 
-                response.raise_for_status()
-                st.json(response.json())
+                    response.raise_for_status()
+                    st.json(response.json())
 
-        st.caption(
-            "Automatic monitoring requires scheduler.py "
-            "to be running separately."
-        )
+            st.caption(
+                "Automatic monitoring requires scheduler.py "
+                "to be running separately."
+            )
 
 
     elif page == "Monitoring Activity":
