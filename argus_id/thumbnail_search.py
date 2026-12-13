@@ -5,7 +5,7 @@ import numpy as np
 import requests
 
 from urllib.parse import urlparse
-from search_api import API_KEY
+from search_config import API_KEY
 
 VIDEO_SEARCH_URL = "https://google.serper.dev/videos"
 

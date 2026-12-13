@@ -24,3 +24,8 @@ search_results.json
 
 .vscode/
 core_before_metadata.py
+
+search_api_backup.py
+search_results_backup.json
+benchmark_results.json
+debug_thumbnail.jpg
