@@ -1,18 +1,19 @@
+
 {
     "scan_interval_minutes": 1,
     "search_interval_minutes": 60,
     "max_download_mb": 100,
+    "scheduler": {
+        "crawler_enabled": true,
+        "search_enabled": true,
+        "crawler_on_startup": true,
+        "search_on_startup": false
+    },
     "sources": [
         {
             "name": "Test website",
             "type": "website",
             "url": "http://127.0.0.1:9000",
-            "enabled": true
-        },
-        {
-            "name": "test website 2",
-            "type": "website",
-            "url": "http://127.0.0.1:9000/index.html?utm_source=chatgpt.com",
             "enabled": true
         }
     ]

@@ -31,3 +31,6 @@ benchmark_results.json
 debug_thumbnail.jpg
 
 dashboard_backup.py
+
+scheduler.lock
+scheduler_backup.py
