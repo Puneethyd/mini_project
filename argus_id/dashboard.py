@@ -120,6 +120,16 @@ try:
             "Creator / Copyright owner"
         )
 
+        original_url = st.text_input(
+            "Original Source URL",
+            placeholder="https://www.youtube.com/watch?v=..."
+        )
+
+        st.caption(
+            "Optional: Register the known original upload URL "
+            "to distinguish it from other discovered sources."
+        )
+
         description = st.text_area(
             "Video description",
             placeholder="Describe what happens in the video"
@@ -166,7 +176,8 @@ try:
                     for key, value in {
                         "description": description,
                         "keywords": keywords,
-                        "creator": creator
+                        "creator": creator,
+                        "original_url": original_url
                     }.items():
 
                         if value.strip():
@@ -229,7 +240,8 @@ try:
                         "description",
                         "keywords",
                         "duration",
-                        "fp_version"
+                        "fp_version",
+                        "original_url"
                     ]
                 ],
                 use_container_width=True,
@@ -239,19 +251,48 @@ try:
         else:
             st.info("No registered videos")
 
+    
     elif page == "Search Discovery":
 
         st.title("Intelligent Search Discovery")
 
         st.caption(
-            "Metadata-based discovery of potential video matches"
+            "Metadata discovery and adaptive visual matching"
         )
 
         results = get_data("/search/results")
+        summary = get_data("/search/summary")
 
         st.info(
-            "Search relevance is not visual similarity "
-            "or proof of copyright infringement."
+            "Discovery scores prioritize candidates for review. "
+            "They do not establish copyright infringement."
+        )
+
+        c1, c2, c3, c4, c5 = st.columns(5)
+
+        c1.metric(
+            "Total Discoveries",
+            summary["total_discoveries"]
+        )
+
+        c2.metric(
+            "Known Originals",
+            summary["known_originals"]
+        )
+
+        c3.metric(
+            "Hybrid Candidates",
+            summary["hybrid_candidates"]
+        )
+
+        c4.metric(
+            "Text Only",
+            summary["text_only_candidates"]
+        )
+
+        c5.metric(
+            "High Relevance",
+            summary["high_relevance_candidates"]
         )
 
         if results:
@@ -259,58 +300,55 @@ try:
             df = pd.DataFrame(results)
 
             defaults = {
+                "original_title": "",
+                "title": "",
+                "url": "",
                 "source_type": "unknown",
-                "relevance_score": 0,
+                "description": "",
+                "channel": "",
+                "thumbnail_url": "",
+                "text_score": 0,
+                "visual_score": None,
+                "hybrid_score": 0,
                 "status": "review pending",
+                "known_original": False,
+                "scoring_method": "text only",
                 "discovered_at": "",
-                "last_seen": "",
-                "description": ""
+                "last_seen": ""
             }
 
             for column, default in defaults.items():
 
                 if column not in df.columns:
                     df[column] = default
-                else:
+
+                elif default is not None:
                     df[column] = df[column].fillna(default)
 
-            df["relevance_score"] = pd.to_numeric(
-                df["relevance_score"],
-                errors="coerce"
-            ).fillna(0)
+            for column in [
+                "text_score",
+                "visual_score",
+                "hybrid_score"
+            ]:
 
-            c1, c2, c3, c4 = st.columns(4)
-
-            c1.metric(
-                "Total Discoveries",
-                len(df)
-            )
-
-            c2.metric(
-                "High Relevance",
-                int((df["relevance_score"] >= 70).sum())
-            )
-
-            c3.metric(
-                "Video Platforms",
-                int((df["source_type"] == "video platform").sum())
-            )
-
-            c4.metric(
-                "Pending Reviews",
-                int((df["status"] == "review pending").sum())
-            )
+                df[column] = pd.to_numeric(
+                    df[column],
+                    errors="coerce"
+                )
 
             st.subheader("Filter Discoveries")
 
-            c1, c2 = st.columns(2)
+            c1, c2, c3 = st.columns(3)
 
             with c1:
 
                 selected = st.selectbox(
                     "Registered video",
                     ["All"] + sorted(
-                        df["original_title"].dropna().unique().tolist()
+                        df["original_title"]
+                        .dropna()
+                        .unique()
+                        .tolist()
                     )
                 )
 
@@ -319,20 +357,17 @@ try:
                 source = st.selectbox(
                     "Source type",
                     ["All"] + sorted(
-                        df["source_type"].unique().tolist()
+                        df["source_type"]
+                        .unique()
+                        .tolist()
                     )
                 )
 
-            minimum_score = st.slider(
-                "Minimum relevance score",
-                min_value=0,
-                max_value=100,
-                value=0
-            )
+            with c3:
 
-            keyword = st.text_input(
-                "Search within discoveries"
-            )
+                keyword = st.text_input(
+                    "Search within discoveries"
+                )
 
             if selected != "All":
 
@@ -346,14 +381,10 @@ try:
                     df["source_type"] == source
                 ]
 
-            df = df[
-                df["relevance_score"] >= minimum_score
-            ]
-
             if keyword:
 
                 df = df[
-                    df["title"].fillna("").str.contains(
+                    df["title"].str.contains(
                         keyword,
                         case=False,
                         regex=False
@@ -366,53 +397,267 @@ try:
                     )
                 ]
 
-            df = df.sort_values(
-                "relevance_score",
+            minimum_score = st.slider(
+                "Minimum ranking score",
+                0,
+                100,
+                0
+            )
+
+            known = df[
+                df["known_original"] == True
+            ].copy()
+
+            candidates = df[
+                df["known_original"] != True
+            ].copy()
+
+            hybrid = candidates[
+                candidates["visual_score"].notna()
+            ].copy()
+
+            text_only = candidates[
+                candidates["visual_score"].isna()
+            ].copy()
+
+            hybrid = hybrid[
+                hybrid["hybrid_score"] >= minimum_score
+            ]
+
+            text_only = text_only[
+                text_only["text_score"] >= minimum_score
+            ]
+
+            hybrid = hybrid.sort_values(
+                "hybrid_score",
                 ascending=False
             )
 
-            st.caption(
-                f"Showing {len(df)} matching discoveries"
+            text_only = text_only.sort_values(
+                "text_score",
+                ascending=False
             )
 
-            st.dataframe(
-                df[
-                    [
+            columns = [
+                "original_title",
+                "title",
+                "channel",
+                "thumbnail_url",
+                "url",
+                "source_type",
+                "text_score",
+                "visual_score",
+                "hybrid_score",
+                "status",
+                "last_seen"
+            ]
+
+            column_config = {
+
+                "thumbnail_url":
+                    st.column_config.ImageColumn(
+                        "Thumbnail",
+                        width="small"
+                    ),
+
+                "url":
+                    st.column_config.LinkColumn(
+                        "Source URL"
+                    ),
+
+                "text_score":
+                    st.column_config.ProgressColumn(
+                        "Text Score",
+                        min_value=0,
+                        max_value=100,
+                        format="%.1f"
+                    ),
+
+                "visual_score":
+                    st.column_config.ProgressColumn(
+                        "Visual Score",
+                        min_value=0,
+                        max_value=100,
+                        format="%.1f"
+                    ),
+
+                "hybrid_score":
+                    st.column_config.ProgressColumn(
+                        "Hybrid Score",
+                        min_value=0,
+                        max_value=100,
+                        format="%.1f"
+                    )
+            }
+
+            tab1, tab2, tab3, tab4 = st.tabs([
+                f"Known Originals ({len(known)})",
+                f"Hybrid Candidates ({len(hybrid)})",
+                f"Text Only ({len(text_only)})",
+                "Verified Content Matches"
+            ])
+
+            with tab1:
+
+                st.success(
+                    "Recognized original sources are "
+                    "excluded from suspected-copy candidates."
+                )
+
+                if known.empty:
+
+                    st.info(
+                        "No known original sources discovered"
+                    )
+
+                else:
+
+                    st.dataframe(
+                        known[columns],
+                        column_config=column_config,
+                        use_container_width=True,
+                        hide_index=True,
+                        row_height=85
+                    )
+
+            with tab2:
+
+                st.caption(
+                    "Ranking uses 30% metadata and "
+                    "70% adaptive visual similarity."
+                )
+
+                if hybrid.empty:
+
+                    st.info(
+                        "No matching hybrid candidates"
+                    )
+
+                else:
+
+                    st.dataframe(
+                        hybrid[columns],
+                        column_config=column_config,
+                        use_container_width=True,
+                        hide_index=True,
+                        row_height=85
+                    )
+
+                    st.download_button(
+                        "Export Hybrid Candidates",
+                        hybrid.to_csv(index=False),
+                        file_name="hybrid_candidates.csv",
+                        mime="text/csv"
+                    )
+
+            with tab3:
+
+                st.warning(
+                    "Visual verification is unavailable. "
+                    "These results are ranked using metadata only."
+                )
+
+                if text_only.empty:
+
+                    st.info(
+                        "No matching text-only candidates"
+                    )
+
+                else:
+
+                    text_columns = [
                         "original_title",
                         "title",
                         "url",
                         "source_type",
-                        "relevance_score",
+                        "text_score",
                         "status",
                         "last_seen"
                     ]
-                ],
-                column_config={
-                    "url": st.column_config.LinkColumn(
-                        "Source URL"
-                    ),
-                    "relevance_score":
-                        st.column_config.ProgressColumn(
-                            "Relevance",
-                            min_value=0,
-                            max_value=100,
-                            format="%.1f"
-                        )
-                },
-                use_container_width=True,
-                hide_index=True
+
+                    st.dataframe(
+                        text_only[text_columns],
+                        column_config={
+                            "url": column_config["url"],
+                            "text_score":
+                                column_config["text_score"]
+                        },
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    st.download_button(
+                        "Export Text Discoveries",
+                        text_only.to_csv(index=False),
+                        file_name="text_discoveries.csv",
+                        mime="text/csv"
+                    )
+
+            with tab4:
+
+                st.caption(
+                    "Full-video fingerprint matches from "
+                    "authorized monitoring sources. "
+                    "These are separate from search discoveries."
+                )
+
+                cases = get_data("/cases")
+
+                if cases:
+
+                    case_df = pd.DataFrame(cases)
+
+                    case_df["similarity_percent"] = (
+                        case_df["score"] * 100
+                    )
+
+                    case_df["coverage_percent"] = (
+                        case_df["coverage"] * 100
+                    )
+
+                    st.dataframe(
+                        case_df[
+                            [
+                                "id",
+                                "source",
+                                "similarity_percent",
+                                "coverage_percent",
+                                "status"
+                            ]
+                        ],
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    st.caption(
+                        "Open Detection Cases for evidence "
+                        "and authorization review."
+                    )
+
+                else:
+
+                    st.info(
+                        "No full-video matches recorded"
+                    )
+
+            st.divider()
+
+            export_df = pd.concat(
+                [known, hybrid, text_only],
+                ignore_index=True
             )
 
             st.download_button(
-                "Export Filtered Search Results",
-                df.to_csv(index=False),
-                file_name="search_results.csv",
+                "Export All Filtered Discoveries",
+                export_df.to_csv(index=False),
+                file_name="all_discoveries.csv",
                 mime="text/csv"
             )
 
         else:
 
             st.info("No search results available")
+
 
     elif page == "Monitoring Sources":
 

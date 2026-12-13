@@ -1,19 +1,53 @@
+
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from pathlib import Path
+from urllib.parse import urlparse
+from threading import Lock
+
 import tempfile
+import json
+
 from core import db, register, scan
-app=FastAPI(title='Argus-ID local prototype')
-@app.post('/originals')
+
+from source_identity import (
+    normalize_url,
+    ensure_source_schema,
+    set_original_url,
+    is_known_original
+)
+
+ROOT = Path(__file__).resolve().parent
+
+app = FastAPI(title="ARGUS-ID")
+
+source_lock = Lock()
+
+ensure_source_schema()
+
+
 @app.post("/originals")
 def upload(
     title: str = Form(...),
     file: UploadFile = File(...),
     description: str = Form(None),
     keywords: str = Form(None),
-    creator: str = Form(None)
+    creator: str = Form(None),
+    original_url: str = Form(None)
 ):
 
     try:
+
+        if not title.strip():
+            raise ValueError("Video title is required")
+
+        normalized_url = None
+
+        if original_url and original_url.strip():
+
+            normalized_url = normalize_url(original_url)
+
+            if not normalized_url:
+                raise ValueError("Invalid original source URL")
 
         with tempfile.TemporaryDirectory() as d:
 
@@ -24,9 +58,7 @@ def upload(
             if extension not in (
                 ".mp4", ".avi", ".mov", ".mkv"
             ):
-                raise ValueError(
-                    "Unsupported video format"
-                )
+                raise ValueError("Unsupported video format")
 
             p = Path(d) / f"original{extension}"
 
@@ -39,12 +71,12 @@ def upload(
                     size += len(chunk)
 
                     if size > 200 * 1024 * 1024:
-
-                        raise ValueError(
-                            "200 MiB limit"
-                        )
+                        raise ValueError("200 MiB limit")
 
                     f.write(chunk)
+
+            if size == 0:
+                raise ValueError("Empty video file")
 
             original_id = register(
                 p,
@@ -54,21 +86,34 @@ def upload(
                 creator=creator
             )
 
-            with db() as c:
+            if normalized_url:
 
-                row = c.execute(
+                set_original_url(
+                    original_id,
+                    normalized_url
+                )
+
+            connection = db()
+
+            try:
+
+                row = connection.execute(
                     """
                     SELECT id, title, sha,
                            description, keywords,
                            creator, duration,
-                           fp_version
+                           fp_version, original_url
                     FROM originals
                     WHERE id = ?
                     """,
                     (original_id,)
                 ).fetchone()
 
-            return dict(row)
+                return dict(row)
+
+            finally:
+
+                connection.close()
 
     except ValueError as e:
 
@@ -76,97 +121,291 @@ def upload(
             status_code=400,
             detail=str(e)
         )
-@app.post('/scan')
-def run_scan(): return scan()
-@app.get('/cases')
-def cases():
-    with db() as c: return [dict(r) for r in c.execute('SELECT * FROM cases ORDER BY id DESC')]
+
+
 @app.get("/originals")
 def originals():
 
-    with db() as c:
+    connection = db()
 
-        rows = c.execute(
+    try:
+
+        rows = connection.execute(
             """
-            SELECT id,
-                   title,
-                   sha,
-                   description,
-                   keywords,
-                   creator,
-                   duration,
-                   fp_version
+            SELECT id, title, sha,
+                   description, keywords,
+                   creator, duration,
+                   fp_version, original_url
             FROM originals
             ORDER BY id DESC
             """
         ).fetchall()
 
         return [dict(row) for row in rows]
-@app.post('/cases/{id}/review')
-def review(id:int,status:str):
-    if status not in ('authorized','dismissed','approved for draft'): raise HTTPException(400,'Invalid status')
-    with db() as c:
-        if not c.execute('UPDATE cases SET status=? WHERE id=?',(status,id)).rowcount: raise HTTPException(404,'Case not found')
-    return {'status':status}
 
-import json
+    finally:
 
-ROOT = Path(__file__).resolve().parent
+        connection.close()
+
+
+@app.post("/originals/{original_id}/source")
+def update_original_source(
+    original_id: int,
+    url: str
+):
+
+    try:
+
+        normalized = set_original_url(
+            original_id,
+            url
+        )
+
+        return {
+            "id": original_id,
+            "original_url": normalized,
+            "status": "source updated"
+        }
+
+    except ValueError as e:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(e)
+        )
+
+
+@app.post("/scan")
+def run_scan():
+
+    return scan()
+
+
+@app.get("/cases")
+def cases():
+
+    connection = db()
+
+    try:
+
+        return [
+            dict(row)
+            for row in connection.execute(
+                "SELECT * FROM cases ORDER BY id DESC"
+            )
+        ]
+
+    finally:
+
+        connection.close()
+
+
+@app.post("/cases/{id}/review")
+def review(id: int, status: str):
+
+    allowed = (
+        "authorized",
+        "dismissed",
+        "approved for draft"
+    )
+
+    if status not in allowed:
+
+        raise HTTPException(
+            400, "Invalid status"
+        )
+
+    connection = db()
+
+    try:
+
+        cursor = connection.execute(
+            "UPDATE cases SET status=? WHERE id=?",
+            (status, id)
+        )
+
+        if not cursor.rowcount:
+
+            raise HTTPException(
+                404, "Case not found"
+            )
+
+        connection.commit()
+
+        return {"status": status}
+
+    finally:
+
+        connection.close()
 
 
 @app.get("/search/results")
 def get_search_results():
+
     path = ROOT / "search_results.json"
 
     if not path.exists():
         return []
 
     try:
+
         with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+
+            results = json.load(f)
+
+        if not isinstance(results, list):
+
+            raise HTTPException(
+                503, "Invalid search results format"
+            )
+
+        original_map = {
+            item["id"]: item
+            for item in originals()
+        }
+
+        for item in results:
+
+            original = original_map.get(
+                item.get("original_id"), {}
+            )
+
+            known = is_known_original(
+                original.get("original_url"),
+                item.get("url")
+            )
+
+            item["known_original"] = known
+
+            if known:
+
+                item["status"] = "known original"
+
+            elif item.get("status") == "known original":
+
+                item["status"] = "review pending"
+
+            item.setdefault(
+                "text_score",
+                item.get("relevance_score", 0)
+            )
+
+            item.setdefault(
+                "visual_score",
+                None
+            )
+
+            item.setdefault(
+                "hybrid_score",
+                item.get("relevance_score", 0)
+            )
+
+            item["scoring_method"] = (
+                "hybrid"
+                if item["visual_score"] is not None
+                else "text only"
+            )
+
+        return results
 
     except json.JSONDecodeError:
+
         raise HTTPException(
             503, "Search results are being updated"
         )
 
 
+@app.get("/search/summary")
+def search_summary():
+
+    results = get_search_results()
+
+    known = [
+        item for item in results
+        if item.get("known_original")
+    ]
+
+    candidates = [
+        item for item in results
+        if not item.get("known_original")
+    ]
+
+    hybrid = [
+        item for item in candidates
+        if item.get("visual_score") is not None
+    ]
+
+    text_only = [
+        item for item in candidates
+        if item.get("visual_score") is None
+    ]
+
+    return {
+        "total_discoveries": len(results),
+        "known_originals": len(known),
+        "candidate_results": len(candidates),
+        "hybrid_candidates": len(hybrid),
+        "text_only_candidates": len(text_only),
+        "visual_analyses": sum(
+            item.get("visual_score") is not None
+            for item in results
+        ),
+        "high_relevance_candidates": sum(
+            item.get("hybrid_score", 0) >= 70
+            for item in hybrid
+        ),
+        "pending_candidates": sum(
+            item.get("status") == "review pending"
+            for item in candidates
+        )
+    }
+
+
 @app.get("/monitoring/sources")
 def get_monitoring_sources():
+
     path = ROOT / "sources.json"
 
     with open(path, "r", encoding="utf-8") as f:
+
         return json.load(f)
 
 
 @app.get("/monitoring/summary")
 def monitoring_summary():
-    with db() as c:
-        originals = c.execute(
+
+    connection = db()
+
+    try:
+
+        original_count = connection.execute(
             "SELECT COUNT(*) FROM originals"
         ).fetchone()[0]
 
-        cases = c.execute(
+        case_count = connection.execute(
             "SELECT COUNT(*) FROM cases"
         ).fetchone()[0]
 
-        pending = c.execute(
-            "SELECT COUNT(*) FROM cases "
-            "WHERE status='review pending'"
+        pending = connection.execute(
+            """
+            SELECT COUNT(*) FROM cases
+            WHERE status='review pending'
+            """
         ).fetchone()[0]
 
+    finally:
+
+        connection.close()
+
+    summary = search_summary()
+
     return {
-        "registered_originals": originals,
-        "search_results": len(get_search_results()),
-        "detection_cases": cases,
-        "pending_reviews": pending
+        "registered_originals": original_count,
+        "search_results": summary["total_discoveries"],
+        "detection_cases": case_count,
+        "pending_reviews": pending,
+        **summary
     }
-
-
-from urllib.parse import urlparse
-from threading import Lock
-
-source_lock = Lock()
 
 
 @app.post("/monitoring/sources")
@@ -175,7 +414,9 @@ def add_source(
     url: str,
     authorized: bool = False
 ):
+
     if not authorized:
+
         raise HTTPException(
             400, "Source authorization is required"
         )
@@ -186,8 +427,10 @@ def add_source(
         parsed.scheme != "http"
         or parsed.netloc != "127.0.0.1:9000"
     ):
+
         raise HTTPException(
-            400, "Source is outside the approved test environment"
+            400,
+            "Source is outside the approved test environment"
         )
 
     path = ROOT / "sources.json"
@@ -197,10 +440,13 @@ def add_source(
         config = get_monitoring_sources()
 
         for source in config["sources"]:
-            if source["url"].rstrip("/") == url.rstrip("/"):
-                return {
-                    "status": "already exists"
-                }
+
+            if (
+                source["url"].rstrip("/")
+                == url.rstrip("/")
+            ):
+
+                return {"status": "already exists"}
 
         config["sources"].append({
             "name": name,
@@ -211,7 +457,12 @@ def add_source(
 
         temporary = path.with_suffix(".tmp")
 
-        with open(temporary, "w", encoding="utf-8") as f:
+        with open(
+            temporary,
+            "w",
+            encoding="utf-8"
+        ) as f:
+
             json.dump(config, f, indent=4)
 
         temporary.replace(path)
