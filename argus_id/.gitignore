@@ -21,3 +21,6 @@ test_website/*.mp4
 search_results.json
 
 .vscode/core_before_metadata.py
+
+.vscode/
+core_before_metadata.py
