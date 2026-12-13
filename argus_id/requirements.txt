@@ -5,3 +5,5 @@ requests
 opencv-python-headless
 numpy
 python-multipart
+
+scikit-image
