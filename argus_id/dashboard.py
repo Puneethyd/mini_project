@@ -107,28 +107,78 @@ try:
 
         st.title("Register Original Video")
 
-        title = st.text_input("Video title")
+        st.caption(
+            "Register owned or licensed content "
+            "for intelligent video monitoring."
+        )
+
+        title = st.text_input(
+            "Video title *"
+        )
+
+        creator = st.text_input(
+            "Creator / Copyright owner"
+        )
+
+        description = st.text_area(
+            "Video description",
+            placeholder="Describe what happens in the video"
+        )
+
+        keywords = st.text_input(
+            "Search keywords",
+            placeholder="sunset, skyline, timelapse"
+        )
+
+        st.caption(
+            "Separate keywords using commas. "
+            "Metadata improves search discovery."
+        )
 
         video = st.file_uploader(
             "Upload an owned or licensed video",
             type=["mp4", "avi", "mov", "mkv"]
         )
 
+        if video is not None:
+            st.video(video)
+
         if st.button("Register Video", type="primary"):
 
-            if not title or not video:
-                st.warning("Enter title and upload video")
+            if not title.strip() or video is None:
+
+                st.warning(
+                    "Enter title and upload video"
+                )
+
+            elif video.size > 200 * 1024 * 1024:
+
+                st.error("Video exceeds 200 MiB limit")
 
             else:
-                with st.spinner("Generating fingerprints..."):
+
+                with st.spinner(
+                    "Generating fingerprints and saving metadata..."
+                ):
+
+                    metadata = {"title": title.strip()}
+
+                    for key, value in {
+                        "description": description,
+                        "keywords": keywords,
+                        "creator": creator
+                    }.items():
+
+                        if value.strip():
+                            metadata[key] = value.strip()
 
                     response = requests.post(
                         BASE + "/originals",
-                        data={"title": title},
+                        data=metadata,
                         files={
                             "file": (
                                 video.name,
-                                video
+                                video.getvalue()
                             )
                         },
                         timeout=600
@@ -136,63 +186,194 @@ try:
 
                     response.raise_for_status()
 
+                    result = response.json()
+
                     st.success(
                         "Video registered successfully"
                     )
 
-                    st.json(response.json())
+                    c1, c2, c3 = st.columns(3)
+
+                    c1.metric(
+                        "Original ID",
+                        result["id"]
+                    )
+
+                    c2.metric(
+                        "Duration",
+                        f"{result['duration']:.2f} s"
+                    )
+
+                    c3.metric(
+                        "Fingerprint Version",
+                        result["fp_version"]
+                    )
+
+                    with st.expander("Registration Details"):
+                        st.json(result)
 
         st.subheader("Registered Originals")
 
-        st.dataframe(
-            get_data("/originals"),
-            use_container_width=True
-        )
+        originals = get_data("/originals")
 
+        if originals:
+
+            df = pd.DataFrame(originals)
+
+            st.dataframe(
+                df[
+                    [
+                        "id",
+                        "title",
+                        "creator",
+                        "description",
+                        "keywords",
+                        "duration",
+                        "fp_version"
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True
+            )
+
+        else:
+            st.info("No registered videos")
 
     elif page == "Search Discovery":
 
-        st.title("Search Discovery")
+        st.title("Intelligent Search Discovery")
+
+        st.caption(
+            "Metadata-based discovery of potential video matches"
+        )
 
         results = get_data("/search/results")
 
-        st.metric("Discovered Webpages", len(results))
-
         st.info(
-            "Search results are potential leads, "
-            "not confirmed copyright violations."
+            "Search relevance is not visual similarity "
+            "or proof of copyright infringement."
         )
 
         if results:
 
             df = pd.DataFrame(results)
 
-            titles = ["All"] + sorted(
-                df["original_title"].unique().tolist()
+            defaults = {
+                "source_type": "unknown",
+                "relevance_score": 0,
+                "status": "review pending",
+                "discovered_at": "",
+                "last_seen": "",
+                "description": ""
+            }
+
+            for column, default in defaults.items():
+
+                if column not in df.columns:
+                    df[column] = default
+                else:
+                    df[column] = df[column].fillna(default)
+
+            df["relevance_score"] = pd.to_numeric(
+                df["relevance_score"],
+                errors="coerce"
+            ).fillna(0)
+
+            c1, c2, c3, c4 = st.columns(4)
+
+            c1.metric(
+                "Total Discoveries",
+                len(df)
             )
 
-            selected = st.selectbox(
-                "Filter by registered video",
-                titles
+            c2.metric(
+                "High Relevance",
+                int((df["relevance_score"] >= 70).sum())
+            )
+
+            c3.metric(
+                "Video Platforms",
+                int((df["source_type"] == "video platform").sum())
+            )
+
+            c4.metric(
+                "Pending Reviews",
+                int((df["status"] == "review pending").sum())
+            )
+
+            st.subheader("Filter Discoveries")
+
+            c1, c2 = st.columns(2)
+
+            with c1:
+
+                selected = st.selectbox(
+                    "Registered video",
+                    ["All"] + sorted(
+                        df["original_title"].dropna().unique().tolist()
+                    )
+                )
+
+            with c2:
+
+                source = st.selectbox(
+                    "Source type",
+                    ["All"] + sorted(
+                        df["source_type"].unique().tolist()
+                    )
+                )
+
+            minimum_score = st.slider(
+                "Minimum relevance score",
+                min_value=0,
+                max_value=100,
+                value=0
+            )
+
+            keyword = st.text_input(
+                "Search within discoveries"
             )
 
             if selected != "All":
+
                 df = df[
                     df["original_title"] == selected
                 ]
 
-            keyword = st.text_input(
-                "Filter search results"
-            )
+            if source != "All":
+
+                df = df[
+                    df["source_type"] == source
+                ]
+
+            df = df[
+                df["relevance_score"] >= minimum_score
+            ]
 
             if keyword:
+
                 df = df[
                     df["title"].fillna("").str.contains(
                         keyword,
                         case=False,
                         regex=False
                     )
+                    |
+                    df["description"].str.contains(
+                        keyword,
+                        case=False,
+                        regex=False
+                    )
                 ]
+
+            df = df.sort_values(
+                "relevance_score",
+                ascending=False
+            )
+
+            st.caption(
+                f"Showing {len(df)} matching discoveries"
+            )
 
             st.dataframe(
                 df[
@@ -200,22 +381,38 @@ try:
                         "original_title",
                         "title",
                         "url",
-                        "status"
+                        "source_type",
+                        "relevance_score",
+                        "status",
+                        "last_seen"
                     ]
                 ],
-                use_container_width=True
+                column_config={
+                    "url": st.column_config.LinkColumn(
+                        "Source URL"
+                    ),
+                    "relevance_score":
+                        st.column_config.ProgressColumn(
+                            "Relevance",
+                            min_value=0,
+                            max_value=100,
+                            format="%.1f"
+                        )
+                },
+                use_container_width=True,
+                hide_index=True
             )
 
             st.download_button(
-                "Export Search Results",
+                "Export Filtered Search Results",
                 df.to_csv(index=False),
                 file_name="search_results.csv",
                 mime="text/csv"
             )
 
         else:
-            st.info("No search results available")
 
+            st.info("No search results available")
 
     elif page == "Monitoring Sources":
 

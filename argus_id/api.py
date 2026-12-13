@@ -4,25 +4,104 @@ import tempfile
 from core import db, register, scan
 app=FastAPI(title='Argus-ID local prototype')
 @app.post('/originals')
-def upload(title:str=Form(...), file:UploadFile=File(...)):
+@app.post("/originals")
+def upload(
+    title: str = Form(...),
+    file: UploadFile = File(...),
+    description: str = Form(None),
+    keywords: str = Form(None),
+    creator: str = Form(None)
+):
+
     try:
+
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'original.mp4'; size=0
-            with p.open('wb') as f:
-                while chunk:=file.file.read(1024*1024):
-                    size+=len(chunk)
-                    if size>200*1024*1024: raise ValueError('200 MiB limit')
+
+            extension = Path(
+                file.filename or ""
+            ).suffix.lower()
+
+            if extension not in (
+                ".mp4", ".avi", ".mov", ".mkv"
+            ):
+                raise ValueError(
+                    "Unsupported video format"
+                )
+
+            p = Path(d) / f"original{extension}"
+
+            size = 0
+
+            with p.open("wb") as f:
+
+                while chunk := file.file.read(1024 * 1024):
+
+                    size += len(chunk)
+
+                    if size > 200 * 1024 * 1024:
+
+                        raise ValueError(
+                            "200 MiB limit"
+                        )
+
                     f.write(chunk)
-            return {'id':register(p,title)}
-    except ValueError as e: raise HTTPException(400,str(e))
+
+            original_id = register(
+                p,
+                title,
+                description=description,
+                keywords=keywords,
+                creator=creator
+            )
+
+            with db() as c:
+
+                row = c.execute(
+                    """
+                    SELECT id, title, sha,
+                           description, keywords,
+                           creator, duration,
+                           fp_version
+                    FROM originals
+                    WHERE id = ?
+                    """,
+                    (original_id,)
+                ).fetchone()
+
+            return dict(row)
+
+    except ValueError as e:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(e)
+        )
 @app.post('/scan')
 def run_scan(): return scan()
 @app.get('/cases')
 def cases():
     with db() as c: return [dict(r) for r in c.execute('SELECT * FROM cases ORDER BY id DESC')]
-@app.get('/originals')
+@app.get("/originals")
 def originals():
-    with db() as c: return [dict(r) for r in c.execute('SELECT id,title,sha FROM originals')]
+
+    with db() as c:
+
+        rows = c.execute(
+            """
+            SELECT id,
+                   title,
+                   sha,
+                   description,
+                   keywords,
+                   creator,
+                   duration,
+                   fp_version
+            FROM originals
+            ORDER BY id DESC
+            """
+        ).fetchall()
+
+        return [dict(row) for row in rows]
 @app.post('/cases/{id}/review')
 def review(id:int,status:str):
     if status not in ('authorized','dismissed','approved for draft'): raise HTTPException(400,'Invalid status')

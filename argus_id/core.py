@@ -49,6 +49,8 @@ def db():
         );
     """)
 
+    c.execute("BEGIN IMMEDIATE")
+
     columns = {
         row["name"]
         for row in c.execute(
@@ -56,17 +58,23 @@ def db():
         )
     }
 
-    if "file_path" not in columns:
-        c.execute("""
-            ALTER TABLE originals
-            ADD COLUMN file_path TEXT
-        """)
+    migrations = {
+        "file_path": "TEXT",
+        "fp_version": "INTEGER DEFAULT 1",
+        "description": "TEXT DEFAULT ''",
+        "keywords": "TEXT DEFAULT ''",
+        "creator": "TEXT DEFAULT ''",
+        "duration": "REAL DEFAULT 0"
+    }
 
-    if "fp_version" not in columns:
-        c.execute("""
-            ALTER TABLE originals
-            ADD COLUMN fp_version INTEGER DEFAULT 1
-        """)
+    for column, definition in migrations.items():
+
+        if column not in columns:
+
+            c.execute(
+                f"ALTER TABLE originals "
+                f"ADD COLUMN {column} {definition}"
+            )
 
     c.commit()
 
@@ -201,7 +209,42 @@ def compare(a, b):
         "matched_duration_approx": n / SAMPLE_FPS
     }
 
-def register(path, title):
+def get_video_duration(path):
+
+    cap = cv2.VideoCapture(str(path))
+
+    try:
+
+        if not cap.isOpened():
+            raise ValueError("Unable to open video")
+
+        fps = cap.get(cv2.CAP_PROP_FPS)
+
+        frames = cap.get(
+            cv2.CAP_PROP_FRAME_COUNT
+        )
+
+        if fps <= 0 or frames <= 0:
+            return 0.0
+
+        return round(frames / fps, 3)
+
+    finally:
+
+        cap.release()
+
+def register(
+    path,
+    title,
+    description=None,
+    keywords=None,
+    creator=None
+):
+
+    title = title.strip()
+
+    if not title:
+        raise ValueError("Video title is required")
 
     digest = sha(path)
 
@@ -209,12 +252,19 @@ def register(path, title):
 
     fp = fingerprint(path)
 
+    duration = get_video_duration(path)
+
     with db() as c:
 
         c.execute("BEGIN IMMEDIATE")
 
         existing = c.execute(
-            "SELECT id FROM originals WHERE sha = ?",
+            """
+            SELECT id, title, description,
+                   keywords, creator
+            FROM originals
+            WHERE sha = ?
+            """,
             (digest,)
         ).fetchone()
 
@@ -231,15 +281,35 @@ def register(path, title):
             c.execute(
                 """
                 UPDATE originals
-                SET fp = ?,
+                SET title = ?,
+                    fp = ?,
                     file_path = ?,
-                    fp_version = ?
+                    fp_version = ?,
+                    description = ?,
+                    keywords = ?,
+                    creator = ?,
+                    duration = ?
                 WHERE id = ?
                 """,
                 (
+                    title,
                     json.dumps(fp),
                     relative_path,
                     FINGERPRINT_VERSION,
+
+                    existing["description"]
+                    if description is None
+                    else description.strip(),
+
+                    existing["keywords"]
+                    if keywords is None
+                    else keywords.strip(),
+
+                    existing["creator"]
+                    if creator is None
+                    else creator.strip(),
+
+                    duration,
                     existing["id"]
                 )
             )
@@ -253,19 +323,26 @@ def register(path, title):
                 sha,
                 fp,
                 file_path,
-                fp_version
+                fp_version,
+                description,
+                keywords,
+                creator,
+                duration
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title,
                 digest,
                 json.dumps(fp),
                 relative_path,
-                FINGERPRINT_VERSION
+                FINGERPRINT_VERSION,
+                (description or "").strip(),
+                (keywords or "").strip(),
+                (creator or "").strip(),
+                duration
             )
         ).lastrowid
-
 
 def get_metadata(path):
 

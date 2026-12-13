@@ -20,4 +20,4 @@ core_backup.py
 test_website/*.mp4
 search_results.json
 
-.vscode/
+.vscode/core_before_metadata.py
