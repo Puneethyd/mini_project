@@ -27,18 +27,30 @@ st.sidebar.caption("Intelligent Video Monitoring")
 
 page = st.sidebar.radio(
     "Navigation",
-        [
-            "Overview",
-            "Register Video",
-            "Search Discovery",
-            "Monitoring Sources",
-            "Monitoring Activity",
-            "Detection Cases"
-        ]
+            [
+                "Overview",
+                "Register Video",
+                "Search Discovery",
+                "Candidate Verification",
+                "Monitoring Sources",
+                "Monitoring Activity",
+                "Detection Cases",
+                "Notifications"
+            ]
 )
 
-if st.sidebar.button("Refresh Dashboard"):
-    st.rerun()
+try:
+    alert_summary = get_data("/alerts/summary")
+
+    st.sidebar.metric(
+        "Unread Notifications",
+        alert_summary["unread"]
+    )
+
+except requests.RequestException:
+    st.sidebar.caption(
+        "Notification service unavailable"
+    )
 
 
 try:
@@ -660,6 +672,207 @@ try:
             st.info("No search results available")
 
 
+    elif page == "Candidate Verification":
+
+        st.title("Candidate Verification")
+
+        st.caption(
+            "Intelligent candidate classification "
+            "and verification eligibility"
+        )
+
+        results = get_data(
+            "/verification/candidates"
+        )
+
+        st.info(
+            "Discovery scores indicate similarity, "
+            "not confirmed copyright infringement."
+        )
+
+        if results:
+
+            df = pd.DataFrame(results)
+
+            c1, c2, c3, c4 = st.columns(4)
+
+            c1.metric(
+                "Total Discoveries",
+                len(df)
+            )
+
+            c2.metric(
+                "High Priority",
+                int((
+                    df["verification_priority"]
+                    == "high"
+                ).sum())
+            )
+
+            c3.metric(
+                "Eligible",
+                int((
+                    df["verification_status"]
+                    == "Eligible for verification"
+                ).sum())
+            )
+
+            c4.metric(
+                "Manual Review",
+                int((
+                    df["verification_status"]
+                    == "Manual review"
+                ).sum())
+            )
+
+            st.subheader("Candidate Classification")
+
+            st.bar_chart(
+                df["verification_type"].value_counts()
+            )
+
+            st.subheader("Priority Distribution")
+
+            st.bar_chart(
+                df["verification_priority"].value_counts()
+            )
+
+            st.divider()
+
+            st.subheader("Filter Candidates")
+
+            c1, c2, c3 = st.columns(3)
+
+            with c1:
+
+                priority = st.selectbox(
+                    "Priority",
+                    [
+                        "All",
+                        "high",
+                        "medium",
+                        "low",
+                        "text only",
+                        "excluded"
+                    ]
+                )
+
+            with c2:
+
+                category = st.selectbox(
+                    "Verification Type",
+                    ["All"] + sorted(
+                        df["verification_type"]
+                        .unique()
+                        .tolist()
+                    )
+                )
+
+            with c3:
+
+                status = st.selectbox(
+                    "Verification Status",
+                    ["All"] + sorted(
+                        df["verification_status"]
+                        .unique()
+                        .tolist()
+                    )
+                )
+
+            filtered = df.copy()
+
+            if priority != "All":
+
+                filtered = filtered[
+                    filtered["verification_priority"]
+                    == priority
+                ]
+
+            if category != "All":
+
+                filtered = filtered[
+                    filtered["verification_type"]
+                    == category
+                ]
+
+            if status != "All":
+
+                filtered = filtered[
+                    filtered["verification_status"]
+                    == status
+                ]
+
+            priority_order = {
+                "high": 0,
+                "medium": 1,
+                "low": 2,
+                "text only": 3,
+                "excluded": 4
+            }
+
+            filtered["priority_rank"] = (
+                filtered["verification_priority"]
+                .map(priority_order)
+            )
+
+            filtered = filtered.sort_values(
+                ["priority_rank", "hybrid_score"],
+                ascending=[True, False]
+            )
+
+            st.subheader(
+                f"Candidates ({len(filtered)})"
+            )
+
+            columns = [
+                "title",
+                "url",
+                "visual_score",
+                "hybrid_score",
+                "verification_type",
+                "verification_priority",
+                "verification_status"
+            ]
+
+            st.dataframe(
+                filtered[columns],
+                column_config={
+                    "url":
+                        st.column_config.LinkColumn(
+                            "Source URL"
+                        ),
+                    "visual_score":
+                        st.column_config.ProgressColumn(
+                            "Visual Score",
+                            min_value=0,
+                            max_value=100,
+                            format="%.2f"
+                        ),
+                    "hybrid_score":
+                        st.column_config.ProgressColumn(
+                            "Hybrid Score",
+                            min_value=0,
+                            max_value=100,
+                            format="%.2f"
+                        )
+                },
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.download_button(
+                "Export Verification Candidates",
+                filtered[columns].to_csv(index=False),
+                file_name="verification_candidates.csv",
+                mime="text/csv"
+            )
+
+        else:
+
+            st.info("No candidates available")
+
+
+
     elif page == "Monitoring Sources":
 
         st.title("Monitoring Sources")
@@ -887,7 +1100,8 @@ try:
                 [
                     "All",
                     "web_crawler",
-                    "hybrid_search"
+                    "hybrid_search",
+                    "candidate_verification"
                 ]
             )
 
@@ -1115,6 +1329,182 @@ try:
                         key=f"draft_{case['id']}"
                     )
 
+
+    elif page == "Notifications":
+
+        st.header("Notifications")
+
+        st.caption(
+            "Automatic alerts generated when new "
+            "video fingerprint matches are detected."
+        )
+
+        summary = get_data("/alerts/summary")
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric("Total Alerts", summary["total"])
+        c2.metric("Unread Alerts", summary["unread"])
+        c3.metric("Read Alerts", summary["read"])
+
+        st.divider()
+
+        left, right = st.columns(2)
+
+        with left:
+
+            filter_option = st.selectbox(
+                "Filter notifications",
+                ["All", "Unread", "Read"]
+            )
+
+        with right:
+
+            if st.button(
+                "Mark all as read",
+                disabled=summary["unread"] == 0
+            ):
+
+                response = requests.post(
+                    f"{BASE}/alerts/read-all",
+                    timeout=15
+                )
+
+                response.raise_for_status()
+
+                st.rerun()
+
+        alerts = get_data("/alerts?limit=500")
+
+        if filter_option == "Unread":
+
+            alerts = [
+                a for a in alerts
+                if not a["is_read"]
+            ]
+
+        elif filter_option == "Read":
+
+            alerts = [
+                a for a in alerts
+                if a["is_read"]
+            ]
+
+        if not alerts:
+
+            st.info("No notifications found.")
+
+        for alert in alerts:
+
+            with st.container(border=True):
+
+                left, right = st.columns([4, 1])
+
+                with left:
+
+                    st.subheader(
+                        alert["original_title"]
+                    )
+
+                    st.write(alert["message"])
+
+                with right:
+
+                    if alert["is_read"]:
+
+                        st.caption("Read")
+
+                    else:
+
+                        st.warning("Unread")
+
+                c1, c2, c3 = st.columns(3)
+
+                c1.metric(
+                    "Similarity",
+                    f"{alert['score'] * 100:.2f}%"
+                )
+
+                c2.metric(
+                    "Original Coverage",
+                    f"{alert['coverage'] * 100:.2f}%"
+                )
+
+                c3.metric(
+                    "Matched Duration",
+                    f"{alert['matched_duration']:.2f} s"
+                )
+
+                st.write(
+                    "**Detection method:**",
+                    alert["method"]
+                )
+
+                st.write(
+                    "**Source:**",
+                    alert["source"]
+                )
+
+                st.write(
+                    "**Case ID:**",
+                    alert["case_id"]
+                )
+
+                st.write(
+                    "**Case status:**",
+                    alert["case_status"]
+                )
+
+                created = pd.to_datetime(
+                    alert["created"],
+                    unit="s",
+                    utc=True
+                ).tz_convert("Asia/Kolkata")
+
+                st.caption(
+                    "Detected: "
+                    + created.strftime(
+                        "%d %b %Y, %I:%M:%S %p"
+                    )
+                )
+
+                if alert.get("source_url"):
+
+                    st.write(
+                        "**Source URL:**",
+                        alert["source_url"]
+                    )
+
+                with st.expander("Detection Evidence"):
+
+                    try:
+
+                        evidence = json.loads(
+                            alert["evidence"]
+                        )
+
+                        st.json(evidence)
+
+                    except (ValueError, TypeError):
+
+                        st.write(alert["evidence"])
+
+                if not alert["is_read"]:
+
+                    if st.button(
+                        "Mark as read",
+                        key=f"read_alert_{alert['id']}"
+                    ):
+
+                        response = requests.post(
+                            f"{BASE}/alerts/"
+                            f"{alert['id']}/read",
+                            timeout=15
+                        )
+
+                        response.raise_for_status()
+
+                        st.rerun()
 
 except requests.RequestException as e:
 

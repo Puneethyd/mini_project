@@ -7,6 +7,23 @@ from monitoring_state import (
     get_history,
     get_monitoring_summary
 )
+from verification_history import (
+    get_verification_results,
+    get_verification_summary
+)
+from alerts import (
+    get_alerts,
+    get_alert_summary,
+    mark_alert_read,
+    mark_all_read
+)
+from candidate_verifier import (
+    classify_candidate,
+    candidate_priority
+)
+
+from web_verification import is_authorized
+from web_crawler import load_config
 
 from filelock import FileLock, Timeout
 
@@ -566,3 +583,97 @@ def monitoring_activity():
         "jobs": summary,
         "configuration": get_monitoring_sources()
     }
+
+@app.get("/verification/candidates")
+def verification_candidates():
+
+    results = get_search_results()
+    config = load_config()
+
+    candidates = []
+
+    for item in results:
+
+        candidate = dict(item)
+
+        category = classify_candidate(candidate)
+
+        candidate["verification_type"] = category
+
+        candidate["verification_priority"] = (
+            candidate_priority(candidate)
+        )
+
+        if category == "known original":
+
+            status = "Known original"
+
+        elif category == "excluded platform":
+
+            status = "Excluded"
+
+        elif is_authorized(candidate["url"], config):
+
+            status = "Eligible for verification"
+
+        else:
+
+            status = "Manual review"
+
+        candidate["verification_status"] = status
+
+        candidates.append(candidate)
+
+    return candidates
+
+@app.get("/alerts")
+def list_alerts(
+    unread_only: bool = False,
+    limit: int = 100
+):
+
+    return get_alerts(
+        unread_only=unread_only,
+        limit=limit
+    )
+
+
+@app.get("/alerts/summary")
+def alert_summary():
+
+    return get_alert_summary()
+
+
+@app.post("/alerts/read-all")
+def read_all_alerts():
+
+    return mark_all_read()
+
+
+@app.post("/alerts/{alert_id}/read")
+def read_alert(alert_id: int):
+
+    success = mark_alert_read(alert_id)
+
+    if not success:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Alert not found"
+        )
+
+    return {
+        "success": True,
+        "alert_id": alert_id,
+        "message": "Alert marked as read"
+    }
+@app.get("/verification/results")
+def verification_results(limit: int = 100):
+
+    return get_verification_results(limit)
+
+
+@app.get("/verification/summary")
+def verification_summary():
+
+    return get_verification_summary()

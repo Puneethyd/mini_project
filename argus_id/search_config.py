@@ -14,8 +14,8 @@ SEARCH_URL = "https://google.serper.dev/search"
 
 VIDEO_SEARCH_URL = "https://google.serper.dev/videos"
 
-WEB_QUERY_LIMIT = 3
+WEB_QUERY_LIMIT = 4
 
-VIDEO_QUERY_LIMIT = 3
+VIDEO_QUERY_LIMIT = 4
 
 RESULTS_PER_QUERY = 10

@@ -34,3 +34,5 @@ dashboard_backup.py
 
 scheduler.lock
 scheduler_backup.py
+
+search_results_before_upgrade.json

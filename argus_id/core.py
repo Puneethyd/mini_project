@@ -45,9 +45,49 @@ def db():
             status TEXT,
             created REAL,
             evidence TEXT,
+
             UNIQUE(original_id, source)
         );
+
+        CREATE TABLE IF NOT EXISTS alerts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL UNIQUE,
+            original_id INTEGER NOT NULL,
+            alert_type TEXT NOT NULL,
+            message TEXT NOT NULL,
+            created REAL NOT NULL,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            read_at REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_alerts_read
+        ON alerts(is_read);
+
+        CREATE TRIGGER IF NOT EXISTS create_detection_alert
+        AFTER INSERT ON cases
+        FOR EACH ROW
+        BEGIN
+
+            INSERT INTO alerts(
+                case_id,
+                original_id,
+                alert_type,
+                message,
+                created,
+                is_read
+            )
+            VALUES(
+                NEW.id,
+                NEW.original_id,
+                'fingerprint_match',
+                'New video fingerprint match detected',
+                NEW.created,
+                0
+            );
+
+        END;
     """)
+
 
     c.execute("BEGIN IMMEDIATE")
 
@@ -367,24 +407,70 @@ def get_metadata(path):
     return {}
 
 
-def scan():
+
+def scan(paths=None, original_id=None):
 
     with db() as c:
 
-        originals = c.execute(
-            "SELECT * FROM originals WHERE fp_version = ?",
-            (FINGERPRINT_VERSION,)
-        ).fetchall()
+        if original_id is None:
+
+            originals = c.execute(
+                "SELECT * FROM originals WHERE fp_version = ?",
+                (FINGERPRINT_VERSION,)
+            ).fetchall()
+
+        else:
+
+            originals = c.execute(
+                """
+                SELECT * FROM originals
+                WHERE fp_version = ?
+                AND id = ?
+                """,
+                (FINGERPRINT_VERSION, original_id)
+            ).fetchall()
+
+            if not originals:
+                raise ValueError(
+                    "Original not found or fingerprint outdated"
+                )
 
         errors = []
         count = 0
         detected = 0
         new_cases = 0
         updated_cases = 0
+        results = []
 
-        for p in sorted(MEDIA.iterdir()):
+        if paths is None:
+
+            files = sorted(MEDIA.iterdir())
+
+        else:
+
+            files = sorted({
+                Path(path).resolve()
+                for path in paths
+            })
+
+        for p in files:
+
+            p = p.resolve()
+
+            if p.parent != MEDIA.resolve():
+
+                errors.append(
+                    f"{p.name}: Outside media directory"
+                )
+                continue
 
             if not p.is_file():
+
+                if paths is not None:
+                    errors.append(
+                        f"{p.name}: File not found"
+                    )
+
                 continue
 
             if p.suffix.lower() not in {
@@ -433,10 +519,24 @@ def scan():
 
                     r = compare(original_fp, fp)
 
-                if (
+                matched = (
                     r["score"] >= MIN_SIMILARITY
                     and r["matched_samples"] >= MIN_MATCHES
-                ):
+                )
+
+                comparison = {
+                    "original_id": o["id"],
+                    "original_title": o["title"],
+                    "candidate_filename": p.name,
+                    "source_metadata": metadata,
+                    "method": method,
+                    **r,
+                    "matched": matched,
+                    "case_id": None,
+                    "case_action": "none"
+                }
+
+                if matched:
 
                     detected += 1
 
@@ -485,9 +585,12 @@ def scan():
 
                         updated_cases += 1
 
+                        comparison["case_id"] = existing["id"]
+                        comparison["case_action"] = "updated"
+
                     else:
 
-                        c.execute(
+                        cursor = c.execute(
                             """
                             INSERT INTO cases(
                                 original_id,
@@ -513,10 +616,19 @@ def scan():
 
                         new_cases += 1
 
+                        comparison["case_id"] = (
+                            cursor.lastrowid
+                        )
+
+                        comparison["case_action"] = "created"
+
+                results.append(comparison)
+
         return {
             "processed": count,
             "detected": detected,
             "new_cases": new_cases,
             "updated_cases": updated_cases,
-            "errors": errors
+            "errors": errors,
+            "results": results
         }

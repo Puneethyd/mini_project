@@ -58,16 +58,21 @@ def discover_videos(url):
 
     return sorted(links)
 
+def get_download_path(url):
 
-def download_video(url, max_mb, website_url=None):
-
-    extension = Path(urlparse(url).path).suffix.lower()
+    extension = Path(
+        urlparse(url).path
+    ).suffix.lower()
 
     identifier = hashlib.sha256(
         url.encode()
     ).hexdigest()[:16]
 
-    destination = MEDIA / f"crawler_{identifier}{extension}"
+    return MEDIA / f"crawler_{identifier}{extension}"
+
+def download_video(url, max_mb, website_url=None):
+
+    destination = get_download_path(url)
     temporary = destination.with_suffix(".part")
     metadata_path = destination.with_suffix(".json")
 

@@ -3,7 +3,7 @@ import re
 import json
 import time
 import requests
-
+from query_engine import generate_search_plan
 from pathlib import Path
 from urllib.parse import urlparse
 from datetime import datetime, timezone
@@ -426,6 +426,7 @@ def load_original_frames(original):
         return []
 
 
+
 def merge_candidate(candidates, item, query):
 
     url = normalize_url(
@@ -433,6 +434,24 @@ def merge_candidate(candidates, item, query):
     )
 
     if not url:
+        return
+
+    domain = (urlparse(url).hostname or "").lower()
+
+    excluded_domains = (
+        "t.me",
+        "telegram.me",
+        "telegram.org",
+        "discord.com",
+        "discord.gg",
+        "discordapp.com"
+    )
+
+    if any(
+        domain == excluded
+        or domain.endswith("." + excluded)
+        for excluded in excluded_domains
+    ):
         return
 
     existing = candidates.get(url, {})
@@ -462,15 +481,13 @@ def merge_candidate(candidates, item, query):
 
 def collect_candidates(original):
 
-    queries = generate_queries(original)
+    plan = generate_search_plan(original)
 
     candidates = {}
-
     errors = []
-
     successful_queries = 0
 
-    for query in queries[:WEB_QUERY_LIMIT]:
+    for query in plan["web"][:WEB_QUERY_LIMIT]:
 
         print("Web search:", query)
 
@@ -494,7 +511,7 @@ def collect_candidates(original):
 
         time.sleep(0.5)
 
-    for query in queries[:VIDEO_QUERY_LIMIT]:
+    for query in plan["video"][:VIDEO_QUERY_LIMIT]:
 
         print("Video search:", query)
 
@@ -526,7 +543,6 @@ def collect_candidates(original):
         successful_queries,
         errors
     )
-
 
 def run_search():
 

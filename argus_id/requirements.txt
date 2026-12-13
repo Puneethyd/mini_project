@@ -1,3 +1,4 @@
+
 fastapi
 uvicorn
 streamlit
@@ -5,7 +6,9 @@ requests
 opencv-python-headless
 numpy
 python-multipart
-
 scikit-image
-
 filelock
+beautifulsoup4
+python-dotenv
+APScheduler>=3.10,<4
+pandas

@@ -13,6 +13,7 @@ from filelock import FileLock, Timeout
 
 from web_crawler import run_crawler, load_config
 from search_api import run_search
+from web_verification import verify_candidates
 
 from monitoring_state import (
     start_run,
@@ -36,7 +37,6 @@ def execute_job(job_name, function):
     started = time.perf_counter()
 
     status = "failed"
-
     details = {}
 
     try:
@@ -47,12 +47,19 @@ def execute_job(job_name, function):
 
             details = result
 
-            scan_result = result.get(
-                "fingerprint_scan", {}
+            verification = (
+                result.get("verification") or {}
+            )
+
+            scan_result = (
+                result.get("fingerprint_scan")
+                or verification.get("fingerprint_scan")
+                or {}
             )
 
             has_errors = (
                 bool(result.get("errors"))
+                or bool(verification.get("errors"))
                 or bool(scan_result.get("errors"))
             )
 
@@ -66,21 +73,17 @@ def execute_job(job_name, function):
 
             details = {
                 "total_stored_results": len(result),
-
                 "known_originals": sum(
                     bool(item.get("known_original"))
                     for item in result
                 ),
-
                 "visual_analyses": sum(
                     item.get("visual_score") is not None
                     for item in result
                 ),
-
                 "note": (
-                    "Search returned normally. "
                     "Individual query errors are "
-                    "not yet exposed by run_search."
+                    "not exposed by run_search."
                 )
             }
 
@@ -115,13 +118,11 @@ def execute_job(job_name, function):
     print("Status:", status)
     print("Duration:", round(duration, 3), "seconds")
 
-    print(
-        json.dumps(
-            details,
-            indent=4,
-            default=str
-        )
-    )
+    print(json.dumps(
+        details,
+        indent=4,
+        default=str
+    ))
 
     print("Finished:", datetime.now())
     print("=" * 60)
@@ -130,6 +131,50 @@ def execute_job(job_name, function):
         "status": status,
         "duration": duration,
         "details": details
+    }
+
+
+def run_search_pipeline():
+
+    print("\nSTAGE 1: SEARCH DISCOVERY")
+
+    candidates = run_search()
+
+    search_summary = {
+        "total_stored_results": len(candidates),
+        "known_originals": sum(
+            bool(item.get("known_original"))
+            for item in candidates
+        ),
+        "visual_analyses": sum(
+            item.get("visual_score") is not None
+            for item in candidates
+        ),
+        "query_error_reporting": "unavailable"
+    }
+
+    print("\nSTAGE 2: CANDIDATE VERIFICATION")
+
+    try:
+
+        verification = verify_candidates(candidates)
+
+    except Exception as e:
+
+        verification = {
+            "errors": [str(e)],
+            "fingerprint_scan": None
+        }
+
+    return {
+        "search": search_summary,
+        "verification": verification,
+        "errors": [],
+        "note": (
+            "Search results include historical discoveries. "
+            "Individual search query failures are not "
+            "yet exposed by run_search."
+        )
     }
 
 
@@ -145,7 +190,15 @@ def scheduled_search():
 
     return execute_job(
         "hybrid_search",
-        run_search
+        run_search_pipeline
+    )
+
+
+def scheduled_verification():
+
+    return execute_job(
+        "candidate_verification",
+        verify_candidates
     )
 
 
@@ -234,7 +287,11 @@ def main():
 
     parser.add_argument(
         "--once",
-        choices=["crawler", "search"],
+        choices=[
+            "crawler",
+            "search",
+            "verification"
+        ],
         help="Execute one monitoring cycle"
     )
 
@@ -265,6 +322,11 @@ def main():
                 scheduled_search()
                 return
 
+            if args.once == "verification":
+
+                scheduled_verification()
+                return
+
             config = load_config()
 
             scheduler = build_scheduler(
@@ -273,7 +335,6 @@ def main():
             )
 
             print("\nARGUS-ID Monitoring System")
-
             print("Scheduler started")
 
             print(
