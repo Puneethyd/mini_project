@@ -12,7 +12,7 @@ from apscheduler.executors.pool import ThreadPoolExecutor
 from filelock import FileLock, Timeout
 
 from web_crawler import run_crawler, load_config
-from search_api import run_search
+from search_api import search_report
 from web_verification import verify_candidates
 
 from monitoring_state import (
@@ -63,31 +63,9 @@ def execute_job(job_name, function):
                 or bool(scan_result.get("errors"))
             )
 
-            status = (
-                "partial"
-                if has_errors
-                else "success"
-            )
-
-        elif isinstance(result, list):
-
-            details = {
-                "total_stored_results": len(result),
-                "known_originals": sum(
-                    bool(item.get("known_original"))
-                    for item in result
-                ),
-                "visual_analyses": sum(
-                    item.get("visual_score") is not None
-                    for item in result
-                ),
-                "note": (
-                    "Individual query errors are "
-                    "not exposed by run_search."
-                )
-            }
-
-            status = "success"
+            status = "partial" if has_errors else "success"
+            if result.get("errors") and result.get("search", {}).get("successful_queries") == 0:
+                status = "failed"
 
         else:
 
@@ -138,19 +116,15 @@ def run_search_pipeline():
 
     print("\nSTAGE 1: SEARCH DISCOVERY")
 
-    candidates = run_search()
-
+    report = search_report()
+    candidates = report["current"]
     search_summary = {
-        "total_stored_results": len(candidates),
-        "known_originals": sum(
-            bool(item.get("known_original"))
-            for item in candidates
-        ),
-        "visual_analyses": sum(
-            item.get("visual_score") is not None
-            for item in candidates
-        ),
-        "query_error_reporting": "unavailable"
+        "total_stored_results": len(report["results"]),
+        "current_results": len(candidates),
+        "known_originals": sum(bool(row.get("known_original")) for row in candidates),
+        "visual_analyses": report["visual_analyses"],
+        "successful_queries": report["successful_queries"],
+        "new_results": report["new_results"],
     }
 
     print("\nSTAGE 2: CANDIDATE VERIFICATION")
@@ -169,12 +143,7 @@ def run_search_pipeline():
     return {
         "search": search_summary,
         "verification": verification,
-        "errors": [],
-        "note": (
-            "Search results include historical discoveries. "
-            "Individual search query failures are not "
-            "yet exposed by run_search."
-        )
+        "errors": report["errors"]
     }
 
 
