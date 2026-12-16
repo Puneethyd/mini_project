@@ -22,6 +22,31 @@ def get_data(endpoint):
     return response.json()
 
 
+def search_video(original_id):
+    with st.spinner("Searching for this video only…"):
+        try:
+            response = requests.post(
+                f"{BASE}/originals/{original_id}/search", timeout=600
+            )
+            if not response.ok:
+                st.warning(response.json().get("detail", "Search failed."))
+                return
+            data = response.json()
+        except (requests.RequestException, ValueError):
+            st.warning("Could not confirm search completion. Check Search Discovery.")
+            return
+
+    if data["error_count"]:
+        if not data["successful_queries"]:
+            st.error("All search queries failed. Check the API key and connection.")
+            return
+        st.warning(f'{data["error_count"]} search or thumbnail errors occurred.')
+    st.success(
+        f'Found {data["found"]} links, including {data["new_results"]} new ones. '
+        "Open Search Discovery to review results."
+    )
+
+
 st.sidebar.title("🛡️ ARGUS-ID")
 st.sidebar.caption("Intelligent Video Monitoring")
 
@@ -166,6 +191,12 @@ try:
         if video is not None:
             st.video(video)
 
+        search_after_upload = st.checkbox(
+            "Search only this video after registration",
+            value=False,
+            help="Uses Serper credits and sends search terms to Serper.",
+        )
+
         if st.button("Register Video", type="primary"):
 
             if not title.strip() or video is None:
@@ -236,6 +267,9 @@ try:
                     with st.expander("Registration Details"):
                         st.json(result)
 
+                    if search_after_upload:
+                        search_video(result["id"])
+
         st.subheader("Registered Originals")
 
         originals = get_data("/originals")
@@ -272,6 +306,16 @@ try:
         st.caption(
             "Metadata discovery and adaptive visual matching"
         )
+
+        choices = {row["id"]: row["title"] for row in get_data("/originals")}
+        if choices:
+            selected = st.selectbox(
+                "Video to search",
+                list(choices),
+                format_func=lambda key: f"{choices[key]} (ID {key})",
+            )
+            if st.button("Search this video only", help="Uses Serper credits"):
+                search_video(selected)
 
         results = get_data("/search/results")
         summary = get_data("/search/summary")

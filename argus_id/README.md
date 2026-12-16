@@ -404,7 +404,28 @@ The adaptive comparison improved the known-source thumbnail score in the recorde
 
 These results represent controlled prototype experiments, not statistically validated real-world accuracy.
 
+## Searching a single video
+
+In **Register Video**, enable **Search only this video after registration** to
+run discovery once the upload succeeds. The checkbox defaults to off. To retry
+without uploading again, select a registered ID in **Search Discovery** and
+click **Search this video only**. Both actions use Serper credits and send
+generated search terms to the provider. Configure SERPER_API_KEY in the
+backend environment and restart FastAPI after changing it.
+
+The synchronous endpoint `POST /originals/{original_id}/search` reports the
+number of successful queries, current links, new links and errors. A busy
+search returns HTTP 409. The dashboard retains history across originals.
+Targeted searches perform discovery only. The scheduled search still checks all
+registered videos, passes only current results to verification and records
+partial or failed runs when provider requests fail. Standalone verification
+can still review the saved history.
+
 ## Testing
+
+Run `python -m unittest discover -s tests -v` from argus_id with Python 3.11+
+and the project dependencies. The unit tests simulate search requests and
+use temporary discovery files.
 
 The integration scripts require appropriate local video fixtures and, in some cases, an initialized database and running test website.
 
@@ -437,7 +458,6 @@ Some integration tests modify local detection records or create test notificatio
 - Search coverage depends on the external search provider.
 - Thumbnail scores may produce false positives.
 - Audio fingerprinting and deep-learning features are not implemented.
-- Individual search-query failures are not fully exposed in monitoring summaries.
 - Verification history contains recorded comparisons rather than guaranteed current source content.
 - The application does not implement production authentication.
 - In-app notifications require dashboard refresh or rerun.

@@ -31,6 +31,7 @@ import tempfile
 import json
 
 from core import db, register, scan
+from search_api import search_report
 
 from monitoring_state import (
     get_history,
@@ -267,6 +268,26 @@ def review(id: int, status: str):
     finally:
 
         connection.close()
+
+
+@app.post("/originals/{original_id}/search")
+def search_original(original_id: int):
+    try:
+        report = search_report(original_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except Timeout as exc:
+        raise HTTPException(409, "Another search is running. Retry later.") from exc
+    except ValueError as exc:
+        raise HTTPException(503, "Check SERPER_API_KEY and saved search data.") from exc
+
+    return {
+        "original_id": original_id,
+        "successful_queries": report["successful_queries"],
+        "found": len(report["current"]),
+        "new_results": report["new_results"],
+        "error_count": len(report["errors"]),
+    }
 
 
 @app.get("/search/results")

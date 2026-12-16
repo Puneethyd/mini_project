@@ -3,6 +3,7 @@ import re
 import json
 import time
 import requests
+from filelock import FileLock
 from query_engine import generate_search_plan
 from pathlib import Path
 from urllib.parse import urlparse
@@ -376,7 +377,7 @@ def save_results(results):
         with NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            dir=ROOT,
+            dir=OUTPUT.parent,
             suffix=".tmp",
             delete=False
         ) as f:
@@ -544,7 +545,21 @@ def collect_candidates(original):
         errors
     )
 
-def run_search():
+def run_search(original_id=None):
+    """Return saved discoveries, scoped to the requested video if supplied."""
+    results = search_report(original_id)["results"]
+    if original_id is None:
+        return results
+    return [row for row in results if row["original_id"] == original_id]
+
+
+def search_report(original_id=None):
+    # Serialize the whole read/merge/write across API and scheduler processes.
+    with FileLock(str(OUTPUT) + ".lock", timeout=0):
+        return _search_report(original_id)
+
+
+def _search_report(target_id):
 
     if not API_KEY:
 
@@ -553,6 +568,10 @@ def run_search():
         )
 
     originals = get_originals()
+    if target_id is not None:
+        originals = [row for row in originals if row["id"] == target_id]
+        if not originals:
+            raise LookupError("Original video not found")
 
     previous = load_previous_results()
 
@@ -563,7 +582,12 @@ def run_search():
         for item in originals
     }
 
+    untouched = []
+    seen = set()
     for item in previous:
+        if target_id is not None and item["original_id"] != target_id:
+            untouched.append(item)
+            continue
 
         url = normalize_url(
             item.get("url") or ""
@@ -674,6 +698,7 @@ def run_search():
 
             key = (original["id"], url)
 
+            seen.add(key)
             text_score = relevance_score(
                 original,
                 item
@@ -792,7 +817,7 @@ def run_search():
             )
 
     results = sorted(
-        records.values(),
+        [*untouched, *records.values()],
         key=lambda item: item.get(
             "relevance_score", 0
         ),
@@ -823,7 +848,14 @@ def run_search():
 
     print("Errors:", errors)
 
-    return results
+    return {
+        "results": results,
+        "current": [records[key] for key in sorted(seen)],
+        "successful_queries": successful_queries,
+        "new_results": new_results,
+        "visual_analyses": visual_count,
+        "errors": errors,
+    }
 
 
 if __name__ == "__main__":

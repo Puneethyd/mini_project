@@ -207,6 +207,7 @@ def sha(path):
 def compare(a, b):
 
     best = (0, 0, 0, 0)
+    best_rank = (False, 0, 0.0, 0)
 
     for offset in range(
         -len(b) + MIN_MATCHES,
@@ -228,7 +229,12 @@ def compare(a, b):
             ).bit_count() <= HAMMING_THRESHOLD
         )
 
-        if hits > best[0]:
+        # A longer, noisy overlap must not hide a qualifying clip.
+        similarity = hits / overlap
+        qualifies = hits >= MIN_MATCHES and similarity >= MIN_SIMILARITY
+        rank = (qualifies, hits, similarity, -abs(offset))
+        if rank > best_rank:
+            best_rank = rank
 
             best = (
                 hits,
